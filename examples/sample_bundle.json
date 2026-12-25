@@ -1,0 +1,113 @@
+{
+  "project_id": "sample_bundle",
+  "title": "Mid-Range 1440p AM5 Bundle Breakdown",
+  "currency": "USD",
+  "fps": 30,
+  "width": 1080,
+  "height": 1920,
+  "script": "Stop overpaying for a 1440p gaming upgrade. Pair a Ryzen 5 7600 on AM5 with 32 gigs of DDR5 and a 1 terabyte NVMe SSD. You keep a clean upgrade path, hit over 140 FPS in esports titles, and avoid burning cash on dead-end parts. Drop your current specs below for a custom bundle list.",
+  "clips": [
+    {
+      "path": "raw_videos/hook_pc_broll.mp4",
+      "start": 0.0,
+      "duration": 3.0,
+      "kind": "video",
+      "fit": "auto",
+      "label": "Real phone B-roll of finished PC"
+    },
+    {
+      "path": "raw_videos/cpu_board_photo.jpg",
+      "duration": 3.2,
+      "kind": "image",
+      "fit": "cover",
+      "zoom_start": 1.0,
+      "zoom_end": 1.07,
+      "label": "CPU + motherboard box/desk photo"
+    },
+    {
+      "path": "raw_videos/ram_ssd_clip.mp4",
+      "start": 1.0,
+      "duration": 3.5,
+      "kind": "video",
+      "fit": "auto",
+      "label": "RAM + NVMe install clip"
+    },
+    {
+      "path": "raw_videos/benchmark_capture.mp4",
+      "start": 0.0,
+      "duration": 5.0,
+      "kind": "video",
+      "fit": "blur_card",
+      "label": "16:9 FPS overlay capture framed cleanly in 9:16"
+    }
+  ],
+  "overlays": [
+    {
+      "kind": "hook_banner",
+      "start": 0.0,
+      "duration": 2.6,
+      "badge": "APEX RIGS",
+      "title": "STOP OVERPAYING FOR 1440P",
+      "subtitle": "Smart 3-part AM5 upgrade core",
+      "accent": "amber"
+    },
+    {
+      "kind": "spec_pill",
+      "start": 3.0,
+      "duration": 3.0,
+      "badge": "CPU + RAM",
+      "title": "Ryzen 5 7600 · 32GB DDR5",
+      "subtitle": "AM5 upgrade path · Expo ready",
+      "value": "AM5",
+      "accent": "cyan"
+    },
+    {
+      "kind": "fps_bar",
+      "start": 6.4,
+      "duration": 3.4,
+      "badge": "1440P EST",
+      "title": "Performance Target",
+      "accent": "cyan",
+      "bars": [
+        {
+          "label": "Esports Titles",
+          "value": 165,
+          "max_value": 200,
+          "unit": "FPS",
+          "accent": "green"
+        },
+        {
+          "label": "Modern AAA High",
+          "value": 92,
+          "max_value": 200,
+          "unit": "FPS",
+          "accent": "cyan"
+        }
+      ]
+    },
+    {
+      "kind": "bundle_total",
+      "start": 10.2,
+      "duration": 3.0,
+      "badge": "EXAMPLE BUNDLE",
+      "title": "Replace With Live Price",
+      "subtitle": "CPU · Board · 32GB DDR5 · 1TB NVMe",
+      "value": "$499",
+      "accent": "amber"
+    },
+    {
+      "kind": "cta_chip",
+      "start": 13.4,
+      "duration": 2.6,
+      "title": "Drop your specs below",
+      "accent": "green"
+    }
+  ],
+  "youtube": {
+    "title": "Stop Overpaying for 1440p Upgrades (AM5 Bundle Tip)",
+    "description": "Quick AM5 hardware bundle breakdown for Apex Rigs.\n\nSwap in your local prices and real build footage before publishing.\n#Shorts #PCGaming #PCBuild #ApexRigs",
+    "tags": ["PC build", "AM5", "DDR5", "1440p gaming", "PC upgrade", "Apex Rigs", "Shorts"],
+    "category_id": "28",
+    "privacy_status": "private"
+  }
+}

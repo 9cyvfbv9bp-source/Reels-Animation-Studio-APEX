@@ -1,0 +1,18 @@
+{
+  "name": "apex-rigs-hyperframes-overlays",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local HyperFrames motion graphics workspace for Apex Rigs YouTube Shorts overlays.",
+  "scripts": {
+    "preview": "hyperframes preview --composition compositions/shorts_overlay/index.html",
+    "lint": "hyperframes lint --composition compositions/shorts_overlay/index.html",
+    "render:webm": "hyperframes render --composition compositions/shorts_overlay/index.html --format webm --fps 30 --workers 1"
+  },
+  "dependencies": {
+    "@hyperframes/cli": "^0.10.33",
+    "gsap": "^3.12.5"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

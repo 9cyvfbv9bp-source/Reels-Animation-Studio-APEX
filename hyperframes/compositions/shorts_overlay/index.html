@@ -1,0 +1,491 @@
+<!doctype html>
+<html
+  lang="en"
+  data-composition-variables='[
+    {"id":"project_title","type":"string","label":"Project Title","default":"Apex Rigs Bundle Preview"},
+    {"id":"duration","type":"number","label":"Duration (seconds)","default":10},
+    {"id":"fps","type":"number","label":"FPS","default":30},
+    {"id":"overlays_json","type":"string","label":"Overlays JSON","default":"[]"}
+  ]'
+>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=1080, height=1920, initial-scale=1.0" />
+    <title>Apex Rigs Shorts Overlay</title>
+    <!-- Vendored locally via hyperframes/package.json (no external CDN dependency) -->
+    <script src="../../node_modules/gsap/dist/gsap.min.js"></script>
+    <!-- Optional per-render data script injected by apex_studio/hyperframes_bridge.py -->
+    <script>
+      window.__APEX_OVERLAY_DATA__ = window.__APEX_OVERLAY_DATA__ || null;
+      window.__timelines = window.__timelines || {};
+    </script>
+    <style>
+      :root {
+        --surface: rgba(19, 25, 38, 0.9);
+        --border: rgba(148, 163, 184, 0.28);
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --cyan: #00d4ff;
+        --amber: #ff6a00;
+        --green: #22c55e;
+        --red: #ef4444;
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      html,
+      body {
+        width: 1080px;
+        height: 1920px;
+        overflow: hidden;
+        background: transparent;
+        font-family: "Space Grotesk", "Inter", "Liberation Sans", "DejaVu Sans", sans-serif;
+        color: var(--text);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      #overlay-root {
+        position: relative;
+        width: 1080px;
+        height: 1920px;
+        background: transparent;
+        overflow: hidden;
+      }
+
+      .cue-layer {
+        position: absolute;
+        left: 60px;
+        width: 860px; /* Respects x: 60..920px safe zone clear of YouTube right action rail */
+        pointer-events: none;
+        opacity: 0;
+        will-change: transform, opacity;
+      }
+
+      /* 1. Hook Banner (top-third below 180px chrome) */
+      .hook-banner {
+        top: 230px;
+        padding: 26px 34px;
+        border-radius: 22px;
+        background: rgba(11, 14, 20, 0.88);
+        border: 2px solid var(--accent-color, var(--cyan));
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      }
+
+      .badge {
+        display: inline-block;
+        padding: 8px 18px;
+        margin-bottom: 14px;
+        border-radius: 999px;
+        font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+        font-size: 24px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: #05070b;
+        background: var(--accent-color, var(--cyan));
+      }
+
+      .hook-title {
+        font-size: 56px;
+        line-height: 1.06;
+        font-weight: 800;
+        letter-spacing: -0.025em;
+        text-transform: uppercase;
+      }
+
+      .hook-subtitle {
+        margin-top: 10px;
+        font-size: 30px;
+        color: var(--muted);
+        font-weight: 600;
+      }
+
+      /* 2. Spec / Part Pill (above caption band y=1180..1420) */
+      .spec-pill {
+        top: 900px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 24px;
+        padding: 26px 32px;
+        border-radius: 20px;
+        background: var(--surface);
+        border: 1.5px solid var(--border);
+        border-left: 10px solid var(--accent-color, var(--cyan));
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.42);
+      }
+
+      .spec-main {
+        min-width: 0;
+        flex: 1;
+      }
+
+      .spec-kicker {
+        font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+        font-size: 22px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--accent-color, var(--cyan));
+        margin-bottom: 6px;
+      }
+
+      .spec-title {
+        font-size: 40px;
+        font-weight: 800;
+        line-height: 1.1;
+      }
+
+      .spec-subtitle {
+        margin-top: 6px;
+        font-size: 26px;
+        color: var(--muted);
+        font-weight: 500;
+      }
+
+      .spec-value {
+        padding: 14px 22px;
+        border-radius: 14px;
+        background: rgba(5, 7, 11, 0.72);
+        border: 1.5px solid var(--accent-color, var(--cyan));
+        font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 36px;
+        font-weight: 700;
+        color: var(--accent-color, var(--cyan));
+        white-space: nowrap;
+      }
+
+      /* 3. Comparison / FPS Bar Card */
+      .fps-bar {
+        top: 520px;
+        padding: 32px 34px;
+        border-radius: 24px;
+        background: var(--surface);
+        border: 1.5px solid var(--border);
+        box-shadow: 0 24px 54px rgba(0, 0, 0, 0.48);
+      }
+
+      .fps-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 24px;
+        gap: 16px;
+      }
+
+      .fps-title {
+        font-size: 40px;
+        font-weight: 800;
+      }
+
+      .bar-row {
+        margin-bottom: 22px;
+      }
+
+      .bar-row:last-child {
+        margin-bottom: 0;
+      }
+
+      .bar-meta {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 10px;
+        font-size: 28px;
+        font-weight: 700;
+      }
+
+      .bar-value {
+        font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .bar-track {
+        width: 100%;
+        height: 30px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.16);
+        overflow: hidden;
+      }
+
+      .bar-fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+      }
+
+      /* 4. Bundle Total Verdict Plate */
+      .bundle-total {
+        top: 470px;
+        padding: 40px 38px;
+        border-radius: 26px;
+        background: rgba(11, 14, 20, 0.94);
+        border: 2.5px solid var(--accent-color, var(--amber));
+        text-align: center;
+        box-shadow: 0 28px 60px rgba(0, 0, 0, 0.52);
+      }
+
+      .bundle-price {
+        margin-top: 8px;
+        font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 86px;
+        font-weight: 800;
+        color: var(--accent-color, var(--amber));
+        line-height: 1;
+      }
+
+      .bundle-title {
+        margin-top: 14px;
+        font-size: 40px;
+        font-weight: 800;
+      }
+
+      .bundle-subtitle {
+        margin-top: 10px;
+        font-size: 28px;
+        color: var(--muted);
+      }
+
+      /* 5. Loop / CTA Chip */
+      .cta-chip {
+        top: 1050px;
+        width: auto;
+        max-width: 780px;
+        padding: 18px 30px;
+        border-radius: 999px;
+        background: rgba(11, 14, 20, 0.92);
+        border: 2px solid var(--accent-color, var(--cyan));
+        display: inline-flex;
+        align-items: center;
+        gap: 16px;
+        box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
+      }
+
+      .cta-dot {
+        width: 18px;
+        height: 18px;
+        border-radius: 999px;
+        background: var(--accent-color, var(--cyan));
+        flex-shrink: 0;
+      }
+
+      .cta-text {
+        font-size: 32px;
+        font-weight: 800;
+        letter-spacing: -0.01em;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="overlay-root"
+      data-composition-id="apex-shorts-overlay"
+      data-start="0"
+      data-duration="10"
+      data-width="1080"
+      data-height="1920"
+      data-fps="30"
+    ></div>
+
+    <script>
+      (function () {
+        const ACCENTS = {
+          cyan: "#00d4ff",
+          amber: "#ff6a00",
+          green: "#22c55e",
+          red: "#ef4444",
+        };
+
+        const DEFAULT_OVERLAYS = [
+          {
+            kind: "hook_banner",
+            start: 0,
+            duration: 2.6,
+            badge: "APEX RIGS",
+            title: "STOP OVERPAYING FOR 1440P",
+            subtitle: "3-part AM5 upgrade breakdown",
+            accent: "amber",
+          },
+          {
+            kind: "spec_pill",
+            start: 2.8,
+            duration: 3.0,
+            badge: "CPU",
+            title: "Ryzen 5 7600",
+            subtitle: "AM5 upgrade path · 6-core",
+            value: "$199",
+            accent: "cyan",
+          },
+          {
+            kind: "bundle_total",
+            start: 6.0,
+            duration: 3.8,
+            badge: "BUNDLE TOTAL",
+            title: "Solid 1440p Core",
+            subtitle: "Drop your specs for a custom list",
+            value: "$499",
+            accent: "green",
+          },
+        ];
+
+        function resolveConfig() {
+          const injected = window.__APEX_OVERLAY_DATA__;
+          if (injected && typeof injected === "object") {
+            return injected;
+          }
+          const vars =
+            window.__hyperframes && typeof window.__hyperframes.getVariables === "function"
+              ? window.__hyperframes.getVariables()
+              : {};
+          let overlays = DEFAULT_OVERLAYS;
+          if (vars.overlays_json) {
+            try {
+              const parsed = JSON.parse(vars.overlays_json);
+              if (Array.isArray(parsed) && parsed.length > 0) {
+                overlays = parsed;
+              }
+            } catch (_err) {
+              overlays = DEFAULT_OVERLAYS;
+            }
+          }
+          return {
+            duration: Number(vars.duration) || 10,
+            fps: Number(vars.fps) || 30,
+            overlays,
+          };
+        }
+
+        function el(tag, className, text) {
+          const node = document.createElement(tag);
+          if (className) node.className = className;
+          if (text !== undefined && text !== null && text !== "") {
+            node.textContent = String(text);
+          }
+          return node;
+        }
+
+        function accentColor(name) {
+          return ACCENTS[name] || ACCENTS.cyan;
+        }
+
+        const cfg = resolveConfig();
+        const root = document.getElementById("overlay-root");
+        const fps = Number(cfg.fps) > 0 ? Number(cfg.fps) : 30;
+        const duration = Number(cfg.duration) > 0 ? Number(cfg.duration) : 10;
+        root.setAttribute("data-duration", String(duration));
+        root.setAttribute("data-fps", String(fps));
+
+        const overlays = Array.isArray(cfg.overlays) ? cfg.overlays : [];
+        const tl = gsap.timeline({ paused: true });
+
+        // Ensure timeline spans full duration so HyperFrames seeks reliably to end frame.
+        tl.to({}, { duration }, 0);
+
+        overlays.forEach((cue, idx) => {
+          const start = Math.max(0, Number(cue.start) || 0);
+          const cueDur = Math.max(0.25, Number(cue.duration) || 2.5);
+          const color = accentColor(cue.accent);
+          const wrapper = el("div", `cue-layer clip ${String(cue.kind || "spec_pill").replace("_", "-")}`);
+          wrapper.id = `cue-${idx}`;
+          wrapper.style.setProperty("--accent-color", color);
+          wrapper.setAttribute("data-start", String(start));
+          wrapper.setAttribute("data-duration", String(cueDur));
+          wrapper.setAttribute("data-track-index", String(idx + 2));
+
+          const barFills = [];
+
+          if (cue.kind === "hook_banner") {
+            if (cue.badge) wrapper.appendChild(el("div", "badge", cue.badge));
+            wrapper.appendChild(el("div", "hook-title", cue.title));
+            if (cue.subtitle) wrapper.appendChild(el("div", "hook-subtitle", cue.subtitle));
+          } else if (cue.kind === "spec_pill") {
+            const main = el("div", "spec-main");
+            if (cue.badge) main.appendChild(el("div", "spec-kicker", cue.badge));
+            main.appendChild(el("div", "spec-title", cue.title));
+            if (cue.subtitle) main.appendChild(el("div", "spec-subtitle", cue.subtitle));
+            wrapper.appendChild(main);
+            if (cue.value) wrapper.appendChild(el("div", "spec-value", cue.value));
+          } else if (cue.kind === "fps_bar") {
+            const header = el("div", "fps-header");
+            header.appendChild(el("div", "fps-title", cue.title));
+            if (cue.badge) header.appendChild(el("div", "badge", cue.badge));
+            wrapper.appendChild(header);
+            const bars = Array.isArray(cue.bars) ? cue.bars : [];
+            bars.forEach((bar) => {
+              const row = el("div", "bar-row");
+              const meta = el("div", "bar-meta");
+              meta.appendChild(el("span", "", bar.label));
+              const unit = bar.unit ? ` ${bar.unit}` : "";
+              meta.appendChild(el("span", "bar-value", `${bar.value}${unit}`));
+              const track = el("div", "bar-track");
+              const fill = el("div", "bar-fill");
+              const bColor = accentColor(bar.accent || cue.accent);
+              fill.style.background = bColor;
+              const maxVal = Math.max(1, Number(bar.max_value) || 200);
+              const pct = Math.max(4, Math.min(100, (Number(bar.value) / maxVal) * 100));
+              track.appendChild(fill);
+              row.appendChild(meta);
+              row.appendChild(track);
+              wrapper.appendChild(row);
+              barFills.push({ node: fill, pct });
+            });
+          } else if (cue.kind === "bundle_total") {
+            if (cue.badge) wrapper.appendChild(el("div", "badge", cue.badge));
+            if (cue.value) wrapper.appendChild(el("div", "bundle-price", cue.value));
+            wrapper.appendChild(el("div", "bundle-title", cue.title));
+            if (cue.subtitle) wrapper.appendChild(el("div", "bundle-subtitle", cue.subtitle));
+          } else if (cue.kind === "cta_chip") {
+            wrapper.appendChild(el("div", "cta-dot"));
+            wrapper.appendChild(el("div", "cta-text", cue.title));
+          }
+
+          root.appendChild(wrapper);
+
+          const enterDur = start === 0 ? 0.14 : 0.22;
+          const exitDur = 0.18;
+          const exitAt = Math.max(start + enterDur, start + cueDur - exitDur);
+
+          // Frame-0 rule: if a hook starts at t=0, keep it immediately readable.
+          if (start === 0) {
+            tl.set(wrapper, { opacity: 1, y: 0, scale: 1 }, 0);
+            tl.fromTo(
+              wrapper,
+              { scale: 1.04 },
+              { scale: 1, duration: enterDur, ease: "power2.out" },
+              0
+            );
+          } else {
+            tl.fromTo(
+              wrapper,
+              { opacity: 0, y: 26, scale: 0.96 },
+              { opacity: 1, y: 0, scale: 1, duration: enterDur, ease: "power3.out" },
+              start
+            );
+          }
+
+          barFills.forEach((item, bIdx) => {
+            tl.fromTo(
+              item.node,
+              { width: "0%" },
+              { width: `${item.pct}%`, duration: 0.45, ease: "power2.out" },
+              start + 0.14 + bIdx * 0.08
+            );
+          });
+
+          tl.to(
+            wrapper,
+            { opacity: 0, y: -16, duration: exitDur, ease: "power2.in" },
+            exitAt
+          );
+        });
+
+        window.__timelines["apex-shorts-overlay"] = tl;
+      })();
+    </script>
+  </body>
+</html>

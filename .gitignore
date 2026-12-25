@@ -1,0 +1,70 @@
+# Raw footage, final exports, and local render scratch
+raw_videos/
+export/
+renders/
+work/
+tmp/
+temp/
+temp_frames/
+frames/
+*_frames/
+.hyperframes/
+cache/
+.cache/
+
+# Keep local reference clips out of git on public repos (style_reference/README.md stays tracked)
+style_reference/*.mp4
+style_reference/*.mov
+style_reference/*.mkv
+style_reference/*.webm
+style_reference/*.avi
+
+# Generated audio, captions, and cached transcripts
+*.mp3
+*.wav
+*.m4a
+*.aac
+*.ogg
+*.flac
+*.srt
+*.vtt
+*.ass
+*.transcript.json
+
+# Secrets, environment files, and YouTube OAuth credentials (NEVER commit)
+.env
+.env.*
+!.env.example
+client_secret.json
+client_secret*.json
+client_secrets*.json
+token.json
+token*.json
+credentials.json
+credentials*.json
+*service_account*.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node.js
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
