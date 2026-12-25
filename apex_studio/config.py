@@ -34,11 +34,15 @@ def _parse_dotenv_fallback(env_path: Path) -> dict[str, str]:
         line = raw_line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
         key, val = line.split("=", 1)
         key = key.strip()
         val = val.strip()
         if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
             val = val[1:-1]
+        elif " #" in val:
+            val = val.split(" #", 1)[0].rstrip()
         if key:
             values[key] = val
     return values
@@ -206,6 +210,25 @@ def load_config(
         else (root / "hyperframes").resolve()
     )
 
+    width = _as_int(env.get("APEX_WIDTH"), 1080)
+    height = _as_int(env.get("APEX_HEIGHT"), 1920)
+    fps = _as_int(env.get("APEX_FPS"), 30)
+    crf = _as_int(env.get("APEX_CRF"), 19)
+    music_volume = _as_float(env.get("APEX_MUSIC_VOLUME"), 0.14)
+    sfx_volume = _as_float(env.get("APEX_SFX_VOLUME"), 0.35)
+    if width <= 0 or width % 2 != 0:
+        raise ValueError(f"APEX_WIDTH must be a positive even integer; got {width}.")
+    if height <= 0 or height % 2 != 0:
+        raise ValueError(f"APEX_HEIGHT must be a positive even integer; got {height}.")
+    if fps <= 0:
+        raise ValueError(f"APEX_FPS must be > 0; got {fps}.")
+    if not (0 <= crf <= 51):
+        raise ValueError(f"APEX_CRF must be between 0 and 51; got {crf}.")
+    if not (0.0 <= music_volume <= 2.0):
+        raise ValueError(f"APEX_MUSIC_VOLUME must be between 0.0 and 2.0; got {music_volume}.")
+    if not (0.0 <= sfx_volume <= 2.0):
+        raise ValueError(f"APEX_SFX_VOLUME must be between 0.0 and 2.0; got {sfx_volume}.")
+
     return PipelineConfig(
         repo_root=root,
         raw_videos_dir=_resolve_repo_path(env.get("APEX_RAW_VIDEOS_DIR", "raw_videos"), root),
@@ -213,10 +236,10 @@ def load_config(
         work_dir=_resolve_repo_path(env.get("APEX_WORK_DIR", "work"), root),
         style_ref_dir=_resolve_repo_path(env.get("APEX_STYLE_REF_DIR", "style_reference"), root),
         style_guide_path=_resolve_repo_path(env.get("APEX_STYLE_GUIDE", "style.md"), root),
-        width=_as_int(env.get("APEX_WIDTH"), 1080),
-        height=_as_int(env.get("APEX_HEIGHT"), 1920),
-        fps=_as_int(env.get("APEX_FPS"), 30),
-        crf=_as_int(env.get("APEX_CRF"), 19),
+        width=width,
+        height=height,
+        fps=fps,
+        crf=crf,
         video_preset=(env.get("APEX_VIDEO_PRESET") or "medium").strip(),
         ffmpeg_bin=(env.get("FFMPEG_BIN") or "ffmpeg").strip(),
         ffprobe_bin=(env.get("FFPROBE_BIN") or "ffprobe").strip(),
@@ -238,7 +261,7 @@ def load_config(
         edge_tts_pitch=(env.get("EDGE_TTS_PITCH") or "+0Hz").strip(),
         target_lufs=_as_float(env.get("APEX_TARGET_LUFS"), -14.0),
         true_peak_db=_as_float(env.get("APEX_TRUE_PEAK_DB"), -1.5),
-        music_volume=_as_float(env.get("APEX_MUSIC_VOLUME"), 0.14),
-        sfx_volume=_as_float(env.get("APEX_SFX_VOLUME"), 0.35),
+        music_volume=music_volume,
+        sfx_volume=sfx_volume,
         youtube=youtube,
     )

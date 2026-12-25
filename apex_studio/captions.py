@@ -44,7 +44,7 @@ HARDWARE_GLOSSARY: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 _HIGHLIGHT_TOKEN_RE = re.compile(
-    r"^(?:\$[\d,.]+|[\d,.]+(?:fps|gb|tb|w|hz|p)?|qar|rtx|rx|ddr5|ddr4|nvme|am5|am4|x3d|psu|fps)$",
+    r"^(?:\$[\d,.]+|[\d,.]+\+?(?:fps|gb|tb|w|hz|p)?|qar|rtx|rx|ddr5|ddr4|nvme|am5|am4|x3d|psu|fps)$",
     re.IGNORECASE,
 )
 
@@ -298,23 +298,38 @@ def build_caption_cues(
     if not words:
         return []
 
-    # First apply multi-word glossary normalization cleanly across adjacent words.
+    # First apply multi-word glossary normalization cleanly across adjacent words,
+    # including phrases whose replacement contains spaces (e.g. "80 plus gold" -> "80+ Gold").
     normalized_tokens: list[WordStamp] = []
     idx = 0
     while idx < len(words):
         merged = False
         for span in (3, 2):
             if idx + span <= len(words):
-                joined = " ".join(w.word for w in words[idx : idx + span])
+                slice_words = words[idx : idx + span]
+                joined = " ".join(w.word for w in slice_words)
                 fixed = normalize_hardware_terms(joined)
-                if fixed != joined and " " not in fixed:
-                    normalized_tokens.append(
-                        WordStamp(
-                            word=fixed,
-                            start=words[idx].start,
-                            end=words[idx + span - 1].end,
+                per_word_fixed = " ".join(
+                    normalize_hardware_terms(w.word) for w in slice_words
+                )
+                if fixed != per_word_fixed:
+                    parts = [p for p in fixed.split() if p]
+                    span_start = slice_words[0].start
+                    span_end = max(span_start + 0.05, slice_words[-1].end)
+                    if len(parts) == 1:
+                        normalized_tokens.append(
+                            WordStamp(word=parts[0], start=span_start, end=span_end)
                         )
-                    )
+                    elif parts:
+                        step = (span_end - span_start) / len(parts)
+                        for p_idx, part in enumerate(parts):
+                            normalized_tokens.append(
+                                WordStamp(
+                                    word=part,
+                                    start=span_start + p_idx * step,
+                                    end=span_start + (p_idx + 1) * step,
+                                )
+                            )
                     idx += span
                     merged = True
                     break
@@ -453,11 +468,20 @@ def write_ass(
             continue
 
         # Emit word-highlight sub-events inside the cue window for dynamic Shorts rhythm.
+        prev_end = cue.start
         for active_idx, stamp in enumerate(words):
-            ev_start = cue.start if active_idx == 0 else max(cue.start, stamp.start)
-            ev_end = cue.end if active_idx == len(words) - 1 else max(ev_start + 0.04, words[active_idx + 1].start)
+            if prev_end >= cue.end:
+                break
+            ev_start = cue.start if active_idx == 0 else max(prev_end, min(cue.end, stamp.start))
+            raw_end = (
+                cue.end
+                if active_idx == len(words) - 1
+                else max(ev_start + 0.04, words[active_idx + 1].start)
+            )
+            ev_end = min(cue.end, raw_end)
             if ev_end <= ev_start:
                 continue
+            prev_end = ev_end
             rendered = " ".join(
                 _colorize_ass_word(w.word, active=(i == active_idx))
                 for i, w in enumerate(words)

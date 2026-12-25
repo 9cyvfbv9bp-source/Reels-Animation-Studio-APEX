@@ -103,22 +103,43 @@ def validate_scopes(scopes: tuple[str, ...] | list[str]) -> tuple[str, ...]:
 
 
 def describe_credential_source(yt_cfg: YouTubeConfig, repo_root: Path) -> str:
-    """Return a secret-free description of the configured OAuth source."""
+    """Return a secret-free description of the configured OAuth source.
+
+    Validates all configured credential file paths even when env-based tokens
+    take precedence, so stray in-repo secret paths are still flagged.
+    """
+    if yt_cfg.token_path is not None:
+        ensure_external_credential_path(yt_cfg.token_path, repo_root, "YOUTUBE_TOKEN_PATH")
+    if yt_cfg.client_secret_path is not None:
+        ensure_external_credential_path(
+            yt_cfg.client_secret_path, repo_root, "YOUTUBE_CLIENT_SECRET_PATH"
+        )
+
     if yt_cfg.token_json:
         return "env:YOUTUBE_TOKEN_JSON"
     if yt_cfg.client_id and yt_cfg.client_secret and yt_cfg.refresh_token:
         return "env:YOUTUBE_CLIENT_ID+SECRET+REFRESH_TOKEN"
     if yt_cfg.token_path is not None:
-        ensure_external_credential_path(yt_cfg.token_path, repo_root, "YOUTUBE_TOKEN_PATH")
         return "file:YOUTUBE_TOKEN_PATH (external)"
     if yt_cfg.client_secret_json:
         return "env:YOUTUBE_CLIENT_SECRET_JSON (interactive OAuth required)"
     if yt_cfg.client_secret_path is not None:
-        ensure_external_credential_path(
-            yt_cfg.client_secret_path, repo_root, "YOUTUBE_CLIENT_SECRET_PATH"
-        )
         return "file:YOUTUBE_CLIENT_SECRET_PATH (external)"
     return "unconfigured"
+
+
+def validate_token_info_scopes(info: dict[str, Any]) -> None:
+    """Reject authorized-user tokens carrying broader scopes than ``youtube.upload``."""
+    raw_scopes = info.get("scopes")
+    if raw_scopes is None:
+        return
+    if isinstance(raw_scopes, str):
+        token_scopes = tuple(s for s in raw_scopes.split() if s)
+    elif isinstance(raw_scopes, (list, tuple)):
+        token_scopes = tuple(str(s) for s in raw_scopes if str(s).strip())
+    else:
+        raise ValueError("Invalid 'scopes' field in OAuth token JSON.")
+    validate_scopes(token_scopes)
 
 
 def build_upload_plan(
@@ -174,12 +195,22 @@ def build_upload_plan(
 def _save_token_securely(token_path: Path, creds: Any, repo_root: Path) -> None:
     safe_path = ensure_external_credential_path(token_path, repo_root, "YOUTUBE_TOKEN_PATH")
     safe_path.parent.mkdir(parents=True, exist_ok=True)
-    safe_path.write_text(creds.to_json(), encoding="utf-8")
+    tmp_path = safe_path.parent / f".{safe_path.name}.tmp.{os.getpid()}"
+    payload = creds.to_json().encode("utf-8")
     try:
-        os.chmod(safe_path, 0o600)
-    except OSError:
-        # Windows / non-POSIX filesystems ignore chmod bits safely.
-        pass
+        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            # Windows / non-POSIX filesystems ignore chmod bits safely.
+            pass
+        os.replace(tmp_path, safe_path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
 
 
 def load_credentials(yt_cfg: YouTubeConfig, repo_root: Path) -> Any:
@@ -206,6 +237,7 @@ def load_credentials(yt_cfg: YouTubeConfig, repo_root: Path) -> Any:
     # 1. Env-injected authorized-user JSON (ideal for headless runners).
     if yt_cfg.token_json:
         info = json.loads(yt_cfg.token_json)
+        validate_token_info_scopes(info)
         creds = Credentials.from_authorized_user_info(info, scopes=scopes)
     # 2. Env-injected client_id + client_secret + refresh_token.
     elif yt_cfg.client_id and yt_cfg.client_secret and yt_cfg.refresh_token:
@@ -219,7 +251,9 @@ def load_credentials(yt_cfg: YouTubeConfig, repo_root: Path) -> Any:
         )
     # 3. External token file outside the repository.
     elif token_path is not None and token_path.is_file():
-        creds = Credentials.from_authorized_user_file(str(token_path), scopes=scopes)
+        info = json.loads(token_path.read_text(encoding="utf-8"))
+        validate_token_info_scopes(info)
+        creds = Credentials.from_authorized_user_info(info, scopes=scopes)
 
     if creds is not None and not creds.valid and creds.expired and creds.refresh_token:
         creds.refresh(Request())

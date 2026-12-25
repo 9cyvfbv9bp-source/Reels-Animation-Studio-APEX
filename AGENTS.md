@@ -35,7 +35,7 @@ Run `python3 cli.py doctor` first to see exactly what is missing on the current 
 
 ### A. System Dependencies
 - **Python 3.10+** (tested on Python 3.12)
-- **Node.js 22.19+** and `npm` (required by `@hyperframes/cli`)
+- **Node.js 22.19+** and `npm` (required by `hyperframes`)
 - **FFmpeg & FFprobe** (with `libx264`, `aac`, `libvpx-vp9`, and `libass` / `ass` filter support for caption burning)
   - Ubuntu / Debian: `sudo apt-get update && sudo apt-get install -y ffmpeg`
   - macOS (Homebrew): `brew install ffmpeg`
@@ -62,7 +62,7 @@ cd hyperframes
 npm install
 cd ..
 ```
-This installs `@hyperframes/cli` and local `gsap` so renders do **not** depend on external CDNs.
+This installs `hyperframes` and local `gsap` so renders do **not** depend on external CDNs.
 On Linux headless servers, Chromium dependencies may also be required by Playwright/Puppeteer (HyperFrames prints exact missing system libs if any; run `npx --prefix hyperframes playwright install-deps chromium` only if needed).
 
 ---
@@ -146,7 +146,7 @@ All core logic lives in `apex_studio/` as importable Python functions returning 
 | `apex_studio/pipeline.py` | Orchestrator with optional `progress_callback(stage, message)` hook for GUI progress bars |
 | `apex_studio/youtube_uploader.py` | `youtube.upload` scope resumable uploader with repo-path secret guard, ToS notice, `--dry-run` |
 | `apex_studio/doctor.py` | Dependency & config health check (safe: never prints secrets) |
-| `hyperframes/` | Node `@hyperframes/cli` workspace and seekable GSAP 1080×1920 overlay composition |
+| `hyperframes/` | Node `hyperframes` workspace and seekable GSAP 1080×1920 overlay composition |
 | `tests/test_core.py` | Offline unit tests (no GPU, network, FFmpeg binary, or OAuth secrets required) |
 
 ### Extending Overlay Components or Style Rules

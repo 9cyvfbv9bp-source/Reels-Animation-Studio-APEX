@@ -257,7 +257,7 @@ class TestHyperFramesAndComposer(unittest.TestCase):
         )
         joined = " ".join(cmd_final)
         self.assertIn("-c:v libvpx-vp9 -i ov.webm", joined)
-        self.assertIn("ass='", joined)
+        self.assertIn("ass=", joined)
         self.assertIn("loudnorm=I=-14.0", joined)
         self.assertIn("+faststart", joined)
 
@@ -323,6 +323,292 @@ class TestYouTubeComplianceAndCLI(unittest.TestCase):
         parser = cli.build_parser()
         parsed = parser.parse_args(["upload", "--video", "x.mp4", "--title", "Hi", "--dry-run"])
         self.assertTrue(parsed.dry_run)
+
+    def test_doctor_flags_npx_fallback_as_not_installed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg = load_config(
+                environ={"APEX_HYPERFRAMES_CMD": "npx --yes hyperframes"},
+                repo_root=Path(td),
+            )
+            with patch("apex_studio.doctor.shutil.which", side_effect=lambda b: "/usr/bin/npx" if b == "npx" else None):
+                checks = {c.name: c for c in run_doctor(cfg)}
+            self.assertFalse(checks["hyperframes-cli"].ok)
+            self.assertIn("not installed", checks["hyperframes-cli"].detail)
+
+    def test_describe_credential_source_validates_all_configured_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            repo.mkdir()
+            inside_secret = repo / "client_secret.json"
+            cfg = load_config(
+                environ={
+                    "YOUTUBE_TOKEN_JSON": '{"refresh_token": "tok"}',
+                    "YOUTUBE_CLIENT_SECRET_PATH": str(inside_secret),
+                },
+                repo_root=repo,
+            )
+            with self.assertRaises(ValueError):
+                describe_credential_source(cfg.youtube, repo)
+
+    def test_token_scope_guard_rejects_broad_scopes_in_token_json(self) -> None:
+        from apex_studio.youtube_uploader import validate_token_info_scopes
+
+        with self.assertRaises(ValueError):
+            validate_token_info_scopes(
+                {"scopes": ["https://www.googleapis.com/auth/youtube.force-ssl"]}
+            )
+        validate_token_info_scopes({"scopes": list(ALLOWED_YOUTUBE_SCOPES)})
+        validate_token_info_scopes({})
+
+
+class TestRegressionFixes(unittest.TestCase):
+    def test_model_and_config_validation_guards(self) -> None:
+        with self.assertRaises(ValueError):
+            ShortProject(project_id="../escape", title="Bad").validate()
+        with self.assertRaises(ValueError):
+            ShortProject(project_id="odd_w", title="Bad", width=1081).validate()
+        with self.assertRaises(ValueError):
+            ShortProject(project_id="bad_vol", title="Bad", music_volume=2.5).validate()
+        with self.assertRaises(ValueError):
+            MediaClip(path="a.jpg", zoom_start=0.0).validate()
+        with self.assertRaises(ValueError):
+            YouTubeMeta(title="Valid", category_id="   ").validate()
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(ValueError):
+                load_config(environ={"APEX_WIDTH": "1081"}, repo_root=Path(td))
+            with self.assertRaises(ValueError):
+                load_config(environ={"APEX_CRF": "99"}, repo_root=Path(td))
+            env_file = Path(td) / ".env"
+            env_file.write_text(
+                "export APEX_FPS=60 # inline comment\nWHISPER_MODEL=base\n",
+                encoding="utf-8",
+            )
+            with patch("apex_studio.config.dotenv_values", None):
+                cfg = load_config(env_file=env_file, environ={}, repo_root=Path(td))
+            self.assertEqual(cfg.fps, 60)
+            self.assertEqual(cfg.whisper_model, "base")
+
+    def test_update_style_md_preserves_trailing_sections(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            style_copy = Path(td) / "style.md"
+            style_copy.write_text(
+                "# Title\n\n## 8. Measured Reference Analysis Log\n\nold\n\n## 9. Extra Notes\n\nkeep me\n",
+                encoding="utf-8",
+            )
+            update_style_md(style_copy, [])
+            updated = style_copy.read_text(encoding="utf-8")
+            self.assertIn("## 9. Extra Notes", updated)
+            self.assertIn("keep me", updated)
+
+    def test_multi_word_glossary_with_spaces_and_ass_clamping(self) -> None:
+        words = [
+            WordStamp("80", 0.0, 0.12),
+            WordStamp("plus", 0.12, 0.24),
+            WordStamp("gold", 0.24, 0.42),
+            WordStamp("psu", 0.42, 0.60),
+        ]
+        cues = build_caption_cues(words, max_words=4, max_chars=24)
+        self.assertEqual(cues[0].text, "80+ Gold PSU")
+        self.assertEqual([w.word for w in cues[0].words], ["80+", "Gold", "PSU"])
+
+        # Out-of-order / crammed word timestamps must stay clamped inside cue.end.
+        from apex_studio.captions import CaptionCue
+
+        noisy_cue = CaptionCue(
+            start=1.0,
+            end=1.10,
+            text="a b c",
+            words=[
+                WordStamp("a", 1.0, 1.05),
+                WordStamp("b", 1.08, 1.25),
+                WordStamp("c", 1.02, 1.30),
+            ],
+        )
+        with tempfile.TemporaryDirectory() as td:
+            ass_text = write_ass([noisy_cue], Path(td) / "clamped.ass").read_text(encoding="utf-8")
+        dialogue_lines = [line for line in ass_text.splitlines() if line.startswith("Dialogue:")]
+        for line in dialogue_lines:
+            end_ts = line.split(",")[2]
+            self.assertLessEqual(end_ts, "0:00:01.10")
+
+    def test_hyperframes_bridge_resolves_relative_cmd_and_fails_on_missing_placeholders(self) -> None:
+        from apex_studio.hyperframes_bridge import render_overlays, resolve_hyperframes_command
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            fake_bin = tmp / "hyperframes" / "node_modules" / ".bin" / "hyperframes"
+            fake_bin.parent.mkdir(parents=True)
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            gsap = tmp / "hyperframes" / "node_modules" / "gsap" / "dist" / "gsap.min.js"
+            gsap.parent.mkdir(parents=True)
+            gsap.write_text("// fake gsap\n", encoding="utf-8")
+            tmpl = tmp / "hyperframes" / "compositions" / "shorts_overlay" / "index.html"
+            tmpl.parent.mkdir(parents=True)
+            shutil.copy2(REPO_ROOT / "hyperframes" / "compositions" / "shorts_overlay" / "index.html", tmpl)
+
+            cfg = load_config(
+                environ={"APEX_HYPERFRAMES_CMD": "hyperframes/node_modules/.bin/hyperframes"},
+                repo_root=tmp,
+            )
+            self.assertEqual(resolve_hyperframes_command(cfg), [str(fake_bin.resolve())])
+
+            cfg_default = load_config(environ={}, repo_root=tmp)
+            self.assertEqual(resolve_hyperframes_command(cfg_default), [str(fake_bin.resolve())])
+
+            project = ShortProject(project_id="hf_test", title="HF")
+            import os
+
+            prev_cwd = Path.cwd()
+            try:
+                os.chdir(tmp)
+                with patch("apex_studio.hyperframes_bridge.subprocess.run") as mocked_run:
+                    render_overlays(project, cfg, Path("rel_out"), duration_s=2.0, run_lint=True)
+            finally:
+                os.chdir(prev_cwd)
+            self.assertEqual(mocked_run.call_count, 2)
+            lint_cmd = mocked_run.call_args_list[0].args[0]
+            render_cmd = mocked_run.call_args_list[1].args[0]
+            self.assertNotIn("--composition", lint_cmd)
+            self.assertTrue(Path(lint_cmd[-1]).is_absolute())
+            self.assertTrue(Path(render_cmd[render_cmd.index("--output") + 1]).is_absolute())
+
+            # Missing placeholder must fail loudly instead of emitting broken HTML.
+            tmpl.write_text("<html><body>broken template</body></html>", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                stage_overlay_composition(project, cfg, tmp / "stage_bad", duration_s=2.0)
+
+    def test_composer_image_zoompan_no_loop_and_blur_card_aspect(self) -> None:
+        img_clip = MediaClip(path="photo.jpg", duration=2.0, fit="blur_card")
+        cmd = build_clip_render_command(
+            img_clip,
+            Path("photo.jpg"),
+            Path("seg.mp4"),
+            width=1080,
+            height=1920,
+            fps=30,
+            fit_mode="blur_card",
+            src_size=(1200, 900),
+        )
+        self.assertNotIn("-loop", cmd)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("s=1020x764", fc)
+        self.assertIn("x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'", fc)
+
+    def test_composer_mixes_base_audio_and_pads_music_tail(self) -> None:
+        cfg = load_config(environ={}, repo_root=REPO_ROOT)
+        cmd = build_final_compose_command(
+            base_video=Path("base.mp4"),
+            output_mp4=Path("out.mp4"),
+            duration_s=10.0,
+            config=cfg,
+            voiceover_audio=Path("vo.wav"),
+            music_path=Path("bg.mp3"),
+            include_base_audio=True,
+        )
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("[a_base][a_vo][a_bg]amix=inputs=3:duration=longest", fc)
+        self.assertIn("apad=whole_dur=10.000", fc)
+        self.assertIn("afade=t=out:st=9.550:d=0.45", fc)
+
+    @unittest.skipUnless(
+        shutil.which("ffmpeg") and shutil.which("ffprobe"),
+        "ffmpeg/ffprobe not installed",
+    )
+    def test_ffmpeg_smoke_image_zoompan_ass_escape_and_clip_audio(self) -> None:
+        import subprocess
+        from apex_studio.composer import compose_short
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            raw = tmp / "raw_videos"
+            raw.mkdir()
+            img = raw / "gpu_4x3.png"
+            vid = raw / "broll_audio.mp4"
+            vo = raw / "vo.wav"
+            music = raw / "music.wav"
+            ass_dir = tmp / "it's, a [test]"
+            ass_dir.mkdir()
+            ass = ass_dir / "caps.ass"
+
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=#224466:s=800x600", "-frames:v", "1", str(img)],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=#113322:s=360x640:r=30:d=1.0",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=1.0",
+                    "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(vid),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=330:duration=1.5", "-ar", "48000", "-ac", "2", str(vo)],
+                check=True,
+            )
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=1.0", "-ar", "48000", "-ac", "2", str(music)],
+                check=True,
+            )
+            ass.write_text(
+                "[Script Info]\nScriptType: v4.00+\nPlayResX: 360\nPlayResY: 640\n\n"
+                "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+                "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+                "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                "Style: ApexShorts,DejaVu Sans,28,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H80000000&,-1,0,0,0,100,100,0,0,1,2,0,2,20,20,40,1\n\n"
+                "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                "Dialogue: 0,0:00:00.00,0:00:02.00,ApexShorts,,0,0,0,,RTX 4070\n",
+                encoding="utf-8",
+            )
+
+            cfg = load_config(
+                environ={"APEX_WIDTH": "360", "APEX_HEIGHT": "640", "APEX_FPS": "30", "APEX_VIDEO_PRESET": "ultrafast"},
+                repo_root=tmp,
+            )
+            project = ShortProject(
+                project_id="smoke",
+                title="Smoke",
+                width=360,
+                height=640,
+                fps=30,
+                clips=[
+                    MediaClip(path="raw_videos/gpu_4x3.png", duration=1.0, fit="blur_card"),
+                    MediaClip(path="raw_videos/broll_audio.mp4", duration=1.0, volume=0.4),
+                ],
+            )
+            res = compose_short(
+                project=project,
+                config=cfg,
+                work_dir=tmp / "work",
+                duration_s=2.0,
+                voiceover_audio=vo,
+                ass_path=ass,
+                music_path=music,
+            )
+            self.assertTrue(res.output_mp4.is_file())
+            probe = json.loads(
+                subprocess.check_output(
+                    ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(res.output_mp4)],
+                    text=True,
+                )
+            )
+            v_stream = next(s for s in probe["streams"] if s["codec_type"] == "video")
+            a_stream = next(s for s in probe["streams"] if s["codec_type"] == "audio")
+            self.assertEqual((v_stream["width"], v_stream["height"]), (360, 640))
+            self.assertEqual(a_stream["codec_name"], "aac")
+            self.assertAlmostEqual(float(probe["format"]["duration"]), 2.0, delta=0.15)
+            # Confirm still image segment emitted exactly 30 frames (no zoompan frame multiplication).
+            seg0_frames = subprocess.check_output(
+                [
+                    "ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+                    "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0",
+                    str(tmp / "work" / "segments" / "seg_000.mp4"),
+                ],
+                text=True,
+            ).strip()
+            self.assertEqual(seg0_frames, "30")
 
 
 if __name__ == "__main__":

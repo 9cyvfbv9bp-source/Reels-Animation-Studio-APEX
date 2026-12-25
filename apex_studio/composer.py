@@ -31,10 +31,17 @@ class ComposeResult:
 
 
 def escape_ffmpeg_filter_path(path: Path) -> str:
-    """Escape a filesystem path for use inside an FFmpeg filter argument (e.g. ``ass=``)."""
+    """Escape a filesystem path for an unquoted FFmpeg filter option (e.g. ``ass=``).
+
+    FFmpeg parses filtergraphs in two stages (graph syntax then option syntax),
+    so special characters like ``:``, ``'``, ``,``, ``[``, ``]``, ``;`` and
+    spaces must be escaped so apostrophes/brackets do not break ``libass``.
+    """
     raw = str(path.resolve()).replace("\\", "/")
-    raw = raw.replace(":", "\\:")
-    raw = raw.replace("'", "\\'")
+    raw = raw.replace(":", "\\\\:")
+    raw = raw.replace("'", "\\\\\\'")
+    for ch in (",", "[", "]", ";"):
+        raw = raw.replace(ch, f"\\{ch}")
     return raw
 
 
@@ -53,39 +60,67 @@ def resolve_media_path(raw_path: str, config: PipelineConfig, base_dir: Optional
     return (config.raw_videos_dir / candidate).resolve()
 
 
-def _probe_dimensions(media_path: Path, ffprobe_bin: str) -> tuple[int, int]:
+def _probe_media_info(media_path: Path, ffprobe_bin: str) -> tuple[int, int, bool]:
+    """Return ``(width, height, has_audio)`` via ``ffprobe`` with safe fallbacks."""
     if shutil.which(ffprobe_bin) is None or not media_path.is_file():
-        return (1080, 1920)
+        return (1080, 1920, False)
     cmd = [
         ffprobe_bin,
         "-v",
         "error",
-        "-select_streams",
-        "v:0",
         "-show_entries",
-        "stream=width,height",
+        "stream=codec_type,width,height",
         "-of",
         "json",
         str(media_path),
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
-        return (1080, 1920)
+        return (1080, 1920, False)
     try:
         data = json.loads(proc.stdout)
         streams = data.get("streams", [])
-        if streams:
-            return (int(streams[0].get("width", 1080)), int(streams[0].get("height", 1920)))
-    except (ValueError, KeyError, IndexError):
-        pass
-    return (1080, 1920)
+        video = next((s for s in streams if s.get("codec_type") == "video"), None)
+        has_audio = any(s.get("codec_type") == "audio" for s in streams)
+        if video is not None:
+            return (int(video.get("width", 1080)), int(video.get("height", 1920)), has_audio)
+        return (1080, 1920, has_audio)
+    except (ValueError, KeyError, IndexError, TypeError):
+        return (1080, 1920, False)
 
 
-def resolve_fit_mode(clip: MediaClip, media_path: Path, ffprobe_bin: str) -> str:
+def _probe_dimensions(media_path: Path, ffprobe_bin: str) -> tuple[int, int]:
+    w, h, _ = _probe_media_info(media_path, ffprobe_bin)
+    return (w, h)
+
+
+def _even_dim(value: float) -> int:
+    return max(2, int(round(value / 2.0)) * 2)
+
+
+def _fit_box_even(
+    src_w: int,
+    src_h: int,
+    max_w: int,
+    max_h: int,
+) -> tuple[int, int]:
+    """Fit ``(src_w, src_h)`` inside ``(max_w, max_h)`` preserving aspect ratio with even dimensions."""
+    if src_w <= 0 or src_h <= 0:
+        src_w, src_h = 16, 9
+    scale = min(max_w / src_w, max_h / src_h)
+    return (_even_dim(src_w * scale), _even_dim(src_h * scale))
+
+
+def resolve_fit_mode(
+    clip: MediaClip,
+    media_path: Path,
+    ffprobe_bin: str,
+    src_size: Optional[tuple[int, int]] = None,
+) -> str:
     """Pick ``cover`` for portrait/square sources and ``blur_card`` for landscape."""
     if clip.fit != "auto":
         return clip.fit
-    w, h = _probe_dimensions(media_path, ffprobe_bin)
+    w, h = src_size if src_size is not None else _probe_dimensions(media_path, ffprobe_bin)
     return "blur_card" if w > h else "cover"
 
 
@@ -98,46 +133,62 @@ def build_clip_render_command(
     fps: int,
     ffmpeg_bin: str = "ffmpeg",
     fit_mode: str = "cover",
+    src_size: Optional[tuple[int, int]] = None,
+    has_audio: bool = False,
+    emit_silent_audio: bool = False,
 ) -> list[str]:
     """Build an FFmpeg command normalizing one video clip or still photo into 9:16."""
     kind = clip.resolved_kind()
     cmd = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
+    max_fg_w = max(2, width - 60)
+    max_fg_h = _even_dim(height * 0.46)
+    y_offset = int(round(height * 0.0625))  # 120px at 1920px height keeps card in hero zone.
 
     if kind == "image":
         total_frames = max(1, int(round(clip.duration * fps)))
         # Subtle Ken Burns motion prevents static frames (>3s rule in style.md).
+        # Do NOT pass -loop 1 with zoompan=d=N, otherwise FFmpeg emits N frames per input frame.
         z_delta = round(clip.zoom_end - clip.zoom_start, 4)
-        step = z_delta / max(1, total_frames)
+        step = z_delta / max(1, total_frames - 1)
+        z_max = round(max(1.5, clip.zoom_start, clip.zoom_end), 3)
+        z_expr = f"min(max({clip.zoom_start}+on*{step:.6f},1.0),{z_max})"
         if fit_mode == "blur_card":
-            fg_w = max(2, width - 60)
+            fg_w, fg_h = _fit_box_even(
+                src_size[0] if src_size else 16,
+                src_size[1] if src_size else 9,
+                max_fg_w,
+                max_fg_h,
+            )
             vf = (
-                f"split=2[bg][fg];"
+                f"[0:v]split=2[bg][fg];"
                 f"[bg]scale={width}:{height}:force_original_aspect_ratio=increase,"
-                f"crop={width}:{height},gblur=sigma=24,eq=brightness=-0.18[bg2];"
-                f"[fg]scale={fg_w}:-2:force_original_aspect_ratio=decrease,"
-                f"zoompan=z='min(max({clip.zoom_start}+on*{step},1.0),1.25)':"
-                f"d={total_frames}:s={fg_w}x{int(round(fg_w * 9 / 16))}:fps={fps}[fg2];"
-                f"[bg2][fg2]overlay=(W-w)/2:(H-h)/2-120,setsar=1,format=yuv420p"
+                f"crop={width}:{height},gblur=sigma=24,eq=brightness=-0.18,"
+                f"loop=loop={total_frames - 1}:size=1:start=0,setpts=N/({fps}*TB)[bg2];"
+                f"[fg]scale={fg_w}:{fg_h}:force_original_aspect_ratio=increase,"
+                f"crop={fg_w}:{fg_h},"
+                f"zoompan=z='{z_expr}':"
+                f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                f"d={total_frames}:s={fg_w}x{fg_h}:fps={fps}[fg2];"
+                f"[bg2][fg2]overlay=(W-w)/2:(H-h)/2-{y_offset},setsar=1,format=yuv420p[v_out]"
             )
         else:
             vf = (
                 f"scale={width}:{height}:force_original_aspect_ratio=increase,"
                 f"crop={width}:{height},"
-                f"zoompan=z='min(max({clip.zoom_start}+on*{step},1.0),1.25)':"
+                f"zoompan=z='{z_expr}':"
                 f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
                 f"d={total_frames}:s={width}x{height}:fps={fps},"
                 f"setsar=1,format=yuv420p"
             )
-        cmd.extend(["-loop", "1", "-t", f"{clip.duration:.3f}", "-i", str(media_path)])
+        cmd.extend(["-i", str(media_path)])
     else:
         if fit_mode == "blur_card":
-            fg_w = max(2, width - 60)
             vf = (
-                f"split=2[bg][fg];"
+                f"[0:v]split=2[bg][fg];"
                 f"[bg]scale={width}:{height}:force_original_aspect_ratio=increase,"
                 f"crop={width}:{height},gblur=sigma=24,eq=brightness=-0.18[bg2];"
-                f"[fg]scale={fg_w}:-2:force_original_aspect_ratio=decrease[fg2];"
-                f"[bg2][fg2]overlay=(W-w)/2:(H-h)/2-120,fps={fps},setsar=1,format=yuv420p"
+                f"[fg]scale={max_fg_w}:{max_fg_h}:force_original_aspect_ratio=decrease[fg2];"
+                f"[bg2][fg2]overlay=(W-w)/2:(H-h)/2-{y_offset},fps={fps},setsar=1,format=yuv420p[v_out]"
             )
         else:
             vf = (
@@ -148,14 +199,49 @@ def build_clip_render_command(
             cmd.extend(["-ss", f"{clip.start:.3f}"])
         cmd.extend(["-t", f"{clip.duration:.3f}", "-i", str(media_path)])
 
-    if fit_mode == "blur_card":
-        cmd.extend(["-filter_complex", vf])
+    use_real_clip_audio = kind == "video" and has_audio and clip.volume > 0.0
+    need_audio_stream = use_real_clip_audio or emit_silent_audio
+    if emit_silent_audio and not use_real_clip_audio:
+        cmd.extend(
+            [
+                "-f",
+                "lavfi",
+                "-t",
+                f"{clip.duration:.3f}",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+            ]
+        )
+
+    if fit_mode == "blur_card" or need_audio_stream:
+        graph_parts: list[str] = []
+        if fit_mode == "blur_card":
+            graph_parts.append(vf)
+        else:
+            graph_parts.append(f"[0:v]{vf}[v_out]")
+        if use_real_clip_audio:
+            graph_parts.append(
+                f"[0:a]aresample=48000,aformat=channel_layouts=stereo,"
+                f"volume={clip.volume:.3f},apad=whole_dur={clip.duration:.3f},"
+                f"atrim=0:{clip.duration:.3f},asetpts=PTS-STARTPTS[a_out]"
+            )
+        elif emit_silent_audio:
+            graph_parts.append(
+                f"[1:a]aresample=48000,aformat=channel_layouts=stereo,"
+                f"atrim=0:{clip.duration:.3f},asetpts=PTS-STARTPTS[a_out]"
+            )
+        cmd.extend(["-filter_complex", ";".join(graph_parts), "-map", "[v_out]"])
+        if need_audio_stream:
+            cmd.extend(["-map", "[a_out]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"])
+        else:
+            cmd.extend(["-an"])
     else:
-        cmd.extend(["-vf", vf])
+        cmd.extend(["-vf", vf, "-an"])
 
     cmd.extend(
         [
-            "-an",
+            "-t",
+            f"{clip.duration:.3f}",
             "-r",
             str(fps),
             "-c:v",
@@ -164,6 +250,8 @@ def build_clip_render_command(
             "veryfast",
             "-crf",
             "18",
+            "-video_track_timescale",
+            "90000",
             "-pix_fmt",
             "yuv420p",
             str(output_segment),
@@ -182,6 +270,7 @@ def build_final_compose_command(
     ass_path: Optional[Path] = None,
     music_path: Optional[Path] = None,
     music_volume: Optional[float] = None,
+    include_base_audio: bool = False,
 ) -> list[str]:
     """Assemble the final FFmpeg command combining base video, alpha overlay, captions, and audio."""
     cmd = [config.ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
@@ -219,7 +308,7 @@ def build_final_compose_command(
 
     if ass_path is not None:
         escaped_ass = escape_ffmpeg_filter_path(ass_path)
-        filter_parts.append(f"{v_label}ass='{escaped_ass}'[v_cap]")
+        filter_parts.append(f"{v_label}ass={escaped_ass}[v_cap]")
         v_label = "[v_cap]"
 
     filter_parts.append(f"{v_label}format=yuv420p[v_out]")
@@ -227,28 +316,42 @@ def build_final_compose_command(
     effective_music_vol = config.music_volume if music_volume is None else music_volume
     fade_start = max(0.0, duration_s - 0.45)
 
-    a_label: Optional[str] = None
-    if voice_idx is not None and music_idx is not None:
-        filter_parts.append(f"[{voice_idx}:a]aresample=48000[a_vo]")
+    audio_branches: list[str] = []
+    if include_base_audio:
         filter_parts.append(
-            f"[{music_idx}:a]aresample=48000,volume={effective_music_vol:.3f},"
+            f"[{base_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
+            f"apad=whole_dur={duration_s:.3f},atrim=0:{duration_s:.3f},asetpts=PTS-STARTPTS[a_base]"
+        )
+        audio_branches.append("[a_base]")
+
+    if voice_idx is not None:
+        filter_parts.append(
+            f"[{voice_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
+            f"apad=whole_dur={duration_s:.3f},atrim=0:{duration_s:.3f},asetpts=PTS-STARTPTS[a_vo]"
+        )
+        audio_branches.append("[a_vo]")
+
+    if music_idx is not None:
+        filter_parts.append(
+            f"[{music_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
+            f"volume={effective_music_vol:.3f},"
+            f"atrim=0:{duration_s:.3f},asetpts=PTS-STARTPTS,"
             f"afade=t=out:st={fade_start:.3f}:d=0.45[a_bg]"
         )
+        audio_branches.append("[a_bg]")
+
+    a_label: Optional[str] = None
+    if len(audio_branches) > 1:
         filter_parts.append(
-            "[a_vo][a_bg]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
+            f"{''.join(audio_branches)}amix=inputs={len(audio_branches)}:duration=longest:"
+            f"dropout_transition=2:normalize=0,"
+            f"atrim=0:{duration_s:.3f},asetpts=PTS-STARTPTS,"
             f"loudnorm=I={config.target_lufs}:TP={config.true_peak_db}:LRA=11[a_out]"
         )
         a_label = "[a_out]"
-    elif voice_idx is not None:
+    elif len(audio_branches) == 1:
         filter_parts.append(
-            f"[{voice_idx}:a]aresample=48000,"
-            f"loudnorm=I={config.target_lufs}:TP={config.true_peak_db}:LRA=11[a_out]"
-        )
-        a_label = "[a_out]"
-    elif music_idx is not None:
-        filter_parts.append(
-            f"[{music_idx}:a]aresample=48000,volume={effective_music_vol:.3f},"
-            f"afade=t=out:st={fade_start:.3f}:d=0.45,"
+            f"{audio_branches[0]}"
             f"loudnorm=I={config.target_lufs}:TP={config.true_peak_db}:LRA=11[a_out]"
         )
         a_label = "[a_out]"
@@ -289,7 +392,7 @@ def _build_base_track(
     height: int,
     fps: int,
     spec_dir: Optional[Path] = None,
-) -> tuple[Path, bool]:
+) -> tuple[Path, bool, bool]:
     """Normalize and concatenate ``raw_videos/`` clips (or create a dark canvas fallback)."""
     segments_dir = work_dir / "segments"
     segments_dir.mkdir(parents=True, exist_ok=True)
@@ -312,22 +415,34 @@ def _build_base_track(
             "veryfast",
             "-crf",
             "20",
+            "-video_track_timescale",
+            "90000",
             "-pix_fmt",
             "yuv420p",
             str(fallback),
         ]
         subprocess.run(cmd, check=True)
-        return fallback, False
+        return fallback, False, False
 
-    segment_files: list[Path] = []
-    for idx, clip in enumerate(project.clips):
+    resolved_clips: list[tuple[MediaClip, Path, tuple[int, int], bool]] = []
+    for clip in project.clips:
         media_path = resolve_media_path(clip.path, config, base_dir=spec_dir)
         if not media_path.is_file():
             raise FileNotFoundError(
                 f"Clip file not found: {clip.path} (resolved to {media_path}). "
                 "Place real phone clips/photos in raw_videos/."
             )
-        fit_mode = resolve_fit_mode(clip, media_path, config.ffprobe_bin)
+        w, h, has_audio = _probe_media_info(media_path, config.ffprobe_bin)
+        resolved_clips.append((clip, media_path, (w, h), has_audio))
+
+    include_base_audio = any(
+        clip.resolved_kind() == "video" and clip.volume > 0.0 and has_audio
+        for clip, _, _, has_audio in resolved_clips
+    )
+
+    segment_files: list[Path] = []
+    for idx, (clip, media_path, src_size, has_audio) in enumerate(resolved_clips):
+        fit_mode = resolve_fit_mode(clip, media_path, config.ffprobe_bin, src_size=src_size)
         seg_path = segments_dir / f"seg_{idx:03d}.mp4"
         cmd = build_clip_render_command(
             clip=clip,
@@ -338,12 +453,18 @@ def _build_base_track(
             fps=fps,
             ffmpeg_bin=config.ffmpeg_bin,
             fit_mode=fit_mode,
+            src_size=src_size,
+            has_audio=has_audio,
+            emit_silent_audio=include_base_audio,
         )
         subprocess.run(cmd, check=True)
         segment_files.append(seg_path)
 
     concat_list = segments_dir / "concat.txt"
-    concat_lines = [f"file '{str(p.resolve()).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'" for p in segment_files]
+    concat_lines = [
+        f"file '{str(p.resolve()).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'"
+        for p in segment_files
+    ]
     concat_list.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
 
     joined = work_dir / "base_concat.mp4"
@@ -387,14 +508,20 @@ def _build_base_track(
             "veryfast",
             "-crf",
             "18",
+            "-video_track_timescale",
+            "90000",
             "-pix_fmt",
             "yuv420p",
-            str(extended),
         ]
+        if include_base_audio:
+            cmd_ext.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"])
+        else:
+            cmd_ext.append("-an")
+        cmd_ext.append(str(extended))
         subprocess.run(cmd_ext, check=True)
-        return extended, True
+        return extended, True, include_base_audio
 
-    return joined, True
+    return joined, True, include_base_audio
 
 
 def compose_short(
@@ -423,7 +550,7 @@ def compose_short(
     target_mp4.parent.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    base_video, used_real = _build_base_track(
+    base_video, used_real, include_base_audio = _build_base_track(
         project=project,
         config=config,
         work_dir=work_dir,
@@ -452,6 +579,7 @@ def compose_short(
         ass_path=ass_path,
         music_path=resolved_music,
         music_volume=project.music_volume,
+        include_base_audio=include_base_audio,
     )
     subprocess.run(cmd, check=True)
 

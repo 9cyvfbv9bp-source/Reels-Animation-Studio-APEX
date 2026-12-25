@@ -41,6 +41,8 @@ class BarItem:
     def validate(self) -> None:
         if not self.label.strip():
             raise ValueError("BarItem.label cannot be empty.")
+        if self.value < 0:
+            raise ValueError(f"BarItem.value must be >= 0 for {self.label!r}.")
         if self.max_value <= 0:
             raise ValueError(f"BarItem.max_value must be > 0 for {self.label!r}.")
         if self.accent not in VALID_ACCENTS:
@@ -80,6 +82,8 @@ class MediaClip:
             raise ValueError(f"Invalid clip kind {self.kind!r}; expected {VALID_CLIP_KINDS}.")
         if self.fit not in VALID_FIT_MODES:
             raise ValueError(f"Invalid fit mode {self.fit!r}; expected {VALID_FIT_MODES}.")
+        if self.zoom_start <= 0 or self.zoom_end <= 0:
+            raise ValueError(f"MediaClip zoom values must be > 0 for {self.path!r}.")
         if not (0.0 <= self.volume <= 2.0):
             raise ValueError(f"MediaClip.volume must be between 0.0 and 2.0 for {self.path!r}.")
 
@@ -131,6 +135,8 @@ class YouTubeMeta:
             raise ValueError(
                 f"YouTubeMeta.description exceeds 5000 chars ({len(self.description)})."
             )
+        if not self.category_id.strip():
+            raise ValueError("YouTubeMeta.category_id cannot be empty.")
         if self.privacy_status is not None and self.privacy_status not in VALID_PRIVACY_STATUSES:
             raise ValueError(
                 f"Invalid privacy_status {self.privacy_status!r}; expected {VALID_PRIVACY_STATUSES}."
@@ -158,10 +164,23 @@ class ShortProject:
     currency: str = "USD"
 
     def validate(self) -> None:
-        if not self.project_id.strip():
+        pid = self.project_id.strip()
+        if not pid:
             raise ValueError("ShortProject.project_id cannot be empty.")
+        if "/" in pid or "\\" in pid or ".." in Path(pid).parts or Path(pid).is_absolute():
+            raise ValueError(
+                f"ShortProject.project_id cannot contain path separators or '..': {self.project_id!r}"
+            )
         if not self.title.strip():
             raise ValueError("ShortProject.title cannot be empty.")
+        if self.music_volume is not None and not (0.0 <= self.music_volume <= 2.0):
+            raise ValueError("ShortProject.music_volume must be between 0.0 and 2.0.")
+        if self.fps is not None and self.fps <= 0:
+            raise ValueError("ShortProject.fps must be > 0.")
+        if self.width is not None and (self.width <= 0 or self.width % 2 != 0):
+            raise ValueError("ShortProject.width must be a positive even integer for yuv420p.")
+        if self.height is not None and (self.height <= 0 or self.height % 2 != 0):
+            raise ValueError("ShortProject.height must be a positive even integer for yuv420p.")
         for clip in self.clips:
             clip.validate()
         for cue in self.overlays:

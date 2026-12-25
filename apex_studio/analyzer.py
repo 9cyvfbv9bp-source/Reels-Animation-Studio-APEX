@@ -228,7 +228,13 @@ def update_style_md(style_md_path: Path, analyses: list[ClipAnalysis]) -> Path:
     if idx == -1:
         updated = content.rstrip() + "\n\n---\n\n" + section_block
     else:
-        updated = content[:idx].rstrip() + "\n\n" + section_block
+        after_heading = idx + len(_LOG_HEADING)
+        next_h2 = content.find("\n## ", after_heading)
+        if next_h2 == -1:
+            updated = content[:idx].rstrip() + "\n\n" + section_block
+        else:
+            trailing = content[next_h2 + 1 :]
+            updated = content[:idx].rstrip() + "\n\n" + section_block.rstrip() + "\n\n" + trailing
 
     style_md_path.write_text(updated, encoding="utf-8")
     return style_md_path

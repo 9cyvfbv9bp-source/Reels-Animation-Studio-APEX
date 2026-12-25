@@ -79,6 +79,29 @@ def build_overlay_payload(
     }
 
 
+def resolve_hyperframes_command(config: PipelineConfig) -> list[str]:
+    """Resolve the HyperFrames CLI executable so commands work from any working directory."""
+    raw_cmd = shlex.split(config.hyperframes_cmd)
+    if not raw_cmd:
+        raise ValueError("APEX_HYPERFRAMES_CMD cannot be empty.")
+
+    local_bin = (config.hyperframes_dir / "node_modules" / ".bin" / "hyperframes").resolve()
+    if raw_cmd == ["npx", "--yes", "hyperframes"] and local_bin.is_file():
+        return [str(local_bin)]
+
+    head = raw_cmd[0]
+    if "/" in head or "\\" in head:
+        head_path = Path(head).expanduser()
+        if not head_path.is_absolute():
+            for base in (config.repo_root, config.hyperframes_dir, Path.cwd()):
+                candidate = (base / head_path).resolve()
+                if candidate.exists():
+                    return [str(candidate), *raw_cmd[1:]]
+            return [str((config.repo_root / head_path).resolve()), *raw_cmd[1:]]
+        return [str(head_path.resolve()), *raw_cmd[1:]]
+    return raw_cmd
+
+
 def stage_overlay_composition(
     project: ShortProject,
     config: PipelineConfig,
@@ -93,8 +116,9 @@ def stage_overlay_composition(
         raise FileNotFoundError(f"HyperFrames overlay template not found: {template_file}")
 
     target_fps = fps or project.fps or config.fps
-    staging_dir.mkdir(parents=True, exist_ok=True)
-    vendor_dir = staging_dir / "vendor"
+    resolved_staging = staging_dir.resolve()
+    resolved_staging.mkdir(parents=True, exist_ok=True)
+    vendor_dir = resolved_staging / "vendor"
     vendor_dir.mkdir(parents=True, exist_ok=True)
 
     gsap_src = _vendor_gsap_path(config)
@@ -109,20 +133,45 @@ def stage_overlay_composition(
 
     payload = build_overlay_payload(project=project, duration_s=duration_s, fps=target_fps)
     data_js = f"window.__APEX_OVERLAY_DATA__ = {_escape_script_json(payload)};\n"
-    (staging_dir / "overlay_data.js").write_text(data_js, encoding="utf-8")
+    (resolved_staging / "overlay_data.js").write_text(data_js, encoding="utf-8")
 
     html = template_file.read_text(encoding="utf-8")
-    # Rewire template relative paths to self-contained staged files.
-    html = html.replace(
-        'src="../../node_modules/gsap/dist/gsap.min.js"',
-        'src="vendor/gsap.min.js"',
+    # Rewire template relative paths to self-contained staged files (fail loudly if template drifted).
+    vendor_gsap_ref = 'src="vendor/gsap.min.js"'
+    gsap_placeholder = 'src="../../node_modules/gsap/dist/gsap.min.js"'
+    data_block_placeholder = (
+        "<script>\n"
+        "      window.__APEX_OVERLAY_DATA__ = window.__APEX_OVERLAY_DATA__ || null;\n"
+        "    </script>"
     )
-    html = html.replace(
-        "window.__APEX_OVERLAY_DATA__ = window.__APEX_OVERLAY_DATA__ || null;",
-        "</script>\n    <script src=\"overlay_data.js\"></script>\n    <script>",
-    )
+    legacy_data_placeholder = "window.__APEX_OVERLAY_DATA__ = window.__APEX_OVERLAY_DATA__ || null;"
+    if gsap_placeholder in html:
+        html = html.replace(gsap_placeholder, vendor_gsap_ref, 1)
+    elif vendor_gsap_ref not in html:
+        raise ValueError(
+            f"HyperFrames template {template_file} is missing expected GSAP script reference: "
+            f"{vendor_gsap_ref} or {gsap_placeholder}"
+        )
 
-    out_html = staging_dir / "index.html"
+    if data_block_placeholder in html:
+        html = html.replace(
+            data_block_placeholder,
+            '<script src="overlay_data.js"></script>',
+            1,
+        )
+    elif legacy_data_placeholder in html:
+        html = html.replace(
+            legacy_data_placeholder,
+            '</script>\n    <script src="overlay_data.js"></script>\n    <script>',
+            1,
+        )
+    else:
+        raise ValueError(
+            f"HyperFrames template {template_file} is missing expected overlay data placeholder: "
+            f"{legacy_data_placeholder}"
+        )
+
+    out_html = resolved_staging / "index.html"
     out_html.write_text(html, encoding="utf-8")
     return out_html
 
@@ -136,9 +185,7 @@ def build_hyperframes_render_command(
     workers: Optional[int] = None,
 ) -> list[str]:
     """Build the local HyperFrames CLI command for transparent WebM rendering."""
-    base_cmd = shlex.split(config.hyperframes_cmd)
-    if not base_cmd:
-        raise ValueError("APEX_HYPERFRAMES_CMD cannot be empty.")
+    base_cmd = resolve_hyperframes_command(config)
     return [
         *base_cmd,
         "render",
@@ -168,7 +215,8 @@ def render_overlays(
 ) -> OverlayRenderResult:
     """Stage and render the project's animated overlays to a transparent VP9 WebM."""
     target_fps = fps or project.fps or config.fps
-    staging_dir = output_dir / "hyperframes_overlay"
+    resolved_out_dir = output_dir.resolve()
+    staging_dir = resolved_out_dir / "hyperframes_overlay"
     composition_html = stage_overlay_composition(
         project=project,
         config=config,
@@ -176,10 +224,10 @@ def render_overlays(
         duration_s=duration_s,
         fps=target_fps,
         require_vendor_gsap=True,
-    )
+    ).resolve()
 
-    base_cmd = shlex.split(config.hyperframes_cmd)
-    if shutil.which(base_cmd[0]) is None:
+    base_cmd = resolve_hyperframes_command(config)
+    if shutil.which(base_cmd[0]) is None and not Path(base_cmd[0]).is_file():
         raise RuntimeError(
             f"HyperFrames CLI executable {base_cmd[0]!r} not found. "
             "Install Node.js 22.19+ and run `cd hyperframes && npm install`, "
@@ -187,10 +235,11 @@ def render_overlays(
         )
 
     if run_lint:
-        lint_cmd = [*base_cmd, "lint", "--composition", str(composition_html)]
+        # `hyperframes lint` accepts a positional composition path/dir (not --composition).
+        lint_cmd = [*base_cmd, "lint", str(composition_html)]
         subprocess.run(lint_cmd, cwd=str(staging_dir), check=True)
 
-    output_webm = output_dir / "overlays.webm"
+    output_webm = (resolved_out_dir / "overlays.webm").resolve()
     render_cmd = build_hyperframes_render_command(
         config=config,
         composition_html=composition_html,

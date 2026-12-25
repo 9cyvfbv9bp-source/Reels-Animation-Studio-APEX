@@ -16,13 +16,13 @@ from typing import Optional
 
 from apex_studio.analyzer import analyze_reference_dir, format_analysis_table, update_style_md
 from apex_studio.captions import generate_captions
-from apex_studio.composer import compose_short
+from apex_studio.composer import compose_short, resolve_media_path
 from apex_studio.config import VALID_PRIVACY_STATUSES, load_config
 from apex_studio.doctor import checks_to_dicts, format_doctor_report, run_doctor
 from apex_studio.hyperframes_bridge import render_overlays
 from apex_studio.models import YouTubeMeta, load_project
 from apex_studio.pipeline import build_short, resolve_target_duration
-from apex_studio.voiceover import prepare_voiceover
+from apex_studio.voiceover import prepare_voiceover, probe_audio_duration
 from apex_studio.youtube_uploader import upload_short
 
 
@@ -67,13 +67,16 @@ def _cmd_voice(args: argparse.Namespace) -> int:
     out_dir = Path(args.out_dir) if args.out_dir else cfg.work_dir / "voice_cli"
     recorded = Path(args.voiceover) if args.voiceover else None
     if args.spec:
-        project = load_project(Path(args.spec))
+        spec_path = Path(args.spec)
+        project = load_project(spec_path)
         if not script_text:
             script_text = project.script
         if not args.out_dir:
             out_dir = cfg.work_dir / project.project_id
         if recorded is None and project.voiceover_path:
-            recorded = Path(project.voiceover_path)
+            recorded = resolve_media_path(
+                project.voiceover_path, cfg, base_dir=spec_path.parent
+            )
     result = prepare_voiceover(
         config=cfg,
         output_dir=out_dir,
@@ -145,14 +148,16 @@ def _cmd_compose(args: argparse.Namespace) -> int:
     spec_path = Path(args.spec)
     project = load_project(spec_path)
     work_dir = cfg.work_dir / project.project_id
-    duration_s = args.duration or resolve_target_duration(project, voiceover_duration=None)
+    vo_path = Path(args.voiceover) if args.voiceover else None
+    vo_dur = probe_audio_duration(vo_path, cfg.ffprobe_bin) if vo_path is not None else None
+    duration_s = args.duration or resolve_target_duration(project, voiceover_duration=vo_dur)
     res = compose_short(
         project=project,
         config=cfg,
         work_dir=work_dir,
         duration_s=duration_s,
         output_mp4=Path(args.output) if args.output else None,
-        voiceover_audio=Path(args.voiceover) if args.voiceover else None,
+        voiceover_audio=vo_path,
         overlay_webm=Path(args.overlay) if args.overlay else None,
         ass_path=Path(args.ass) if args.ass else None,
         music_path=Path(args.music) if args.music else None,

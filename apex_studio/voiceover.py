@@ -123,15 +123,22 @@ def synthesize_edge_tts(
     cleaned = text.strip()
     if not cleaned:
         raise ValueError("Script text is empty; cannot synthesize voiceover.")
-    return asyncio.run(
-        _synthesize_edge_tts_async(
-            text=cleaned,
-            output_path=output_path,
-            voice=voice,
-            rate=rate,
-            pitch=pitch,
-        )
+    coro = _synthesize_edge_tts_async(
+        text=cleaned,
+        output_path=output_path,
+        voice=voice,
+        rate=rate,
+        pitch=pitch,
     )
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    # GUI or async callers may already own an event loop on this thread.
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
 
 
 def prepare_voiceover(
@@ -176,15 +183,22 @@ def prepare_voiceover(
     final_path = raw_path
     if normalize and shutil.which(config.ffmpeg_bin) is not None:
         normalized_wav = output_dir / "voiceover_norm.wav"
+        tmp_wav = output_dir / ".voiceover_norm.tmp.wav"
         cmd = build_voice_normalize_command(
             input_path=raw_path,
-            output_path=normalized_wav,
+            output_path=tmp_wav,
             ffmpeg_bin=config.ffmpeg_bin,
             target_lufs=config.target_lufs,
             true_peak_db=config.true_peak_db,
             trim_silence=trim_silence,
         )
-        subprocess.run(cmd, check=True)
+        try:
+            subprocess.run(cmd, check=True)
+            tmp_wav.replace(normalized_wav)
+        except Exception:
+            if tmp_wav.exists():
+                tmp_wav.unlink()
+            raise
         final_path = normalized_wav
     elif normalize and shutil.which(config.ffmpeg_bin) is None:
         raise RuntimeError(

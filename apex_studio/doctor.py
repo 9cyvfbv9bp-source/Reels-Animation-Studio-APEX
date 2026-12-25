@@ -4,13 +4,19 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import importlib.util
-import shlex
+from pathlib import Path
+import re
 import shutil
 import subprocess
 from typing import Optional
 
 from .config import PipelineConfig
+from .hyperframes_bridge import resolve_hyperframes_command
 from .youtube_uploader import describe_credential_source
+
+
+MIN_NODE_VERSION = (22, 19, 0)
+_SEMVER_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 
 
 @dataclass
@@ -36,6 +42,48 @@ def _binary_version(binary: str, args: tuple[str, ...]) -> Optional[str]:
     return first[0][:80] if first else path
 
 
+def _parse_semver(text: str) -> Optional[tuple[int, int, int]]:
+    match = _SEMVER_RE.search(text or "")
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def _probe_ffmpeg_capabilities(ffmpeg_bin: str) -> tuple[bool, list[str]]:
+    """Verify FFmpeg includes required encoders and filters for Shorts compositing."""
+    missing: list[str] = []
+    path = shutil.which(ffmpeg_bin)
+    if path is None:
+        return False, ["ffmpeg missing"]
+    try:
+        enc_proc = subprocess.run(
+            [path, "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        flt_proc = subprocess.run(
+            [path, "-hide_banner", "-filters"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False, ["capability check timed out"]
+
+    encoders = (enc_proc.stdout or "") + "\n" + (enc_proc.stderr or "")
+    filters = (flt_proc.stdout or "") + "\n" + (flt_proc.stderr or "")
+    for enc in ("libx264", "libvpx-vp9", "aac"):
+        if not re.search(rf"\b{re.escape(enc)}\b", encoders):
+            missing.append(f"encoder:{enc}")
+    for flt in ("ass", "loudnorm", "scdet", "zoompan"):
+        if not re.search(rf"\b{re.escape(flt)}\b", filters):
+            missing.append(f"filter:{flt}")
+    return len(missing) == 0, missing
+
+
 def _has_module(module_name: str) -> bool:
     return importlib.util.find_spec(module_name) is not None
 
@@ -55,6 +103,20 @@ def run_doctor(config: PipelineConfig) -> list[CheckItem]:
         )
     )
 
+    if ffmpeg_ver is not None:
+        caps_ok, missing_caps = _probe_ffmpeg_capabilities(config.ffmpeg_bin)
+        checks.append(
+            CheckItem(
+                name="ffmpeg-capabilities",
+                ok=caps_ok,
+                required=True,
+                detail="libx264, libvpx-vp9, aac, ass, loudnorm, scdet, zoompan"
+                if caps_ok
+                else f"missing: {', '.join(missing_caps)}",
+                install_hint="Install a full FFmpeg build compiled with libx264, libvpx-vp9, and libass.",
+            )
+        )
+
     ffprobe_ver = _binary_version(config.ffprobe_bin, ("-version",))
     checks.append(
         CheckItem(
@@ -67,29 +129,53 @@ def run_doctor(config: PipelineConfig) -> list[CheckItem]:
     )
 
     node_ver = _binary_version("node", ("--version",))
+    parsed_node = _parse_semver(node_ver or "")
+    node_ok = parsed_node is not None and parsed_node >= MIN_NODE_VERSION
     checks.append(
         CheckItem(
             name="node",
-            ok=node_ver is not None,
+            ok=node_ok,
             required=True,
-            detail=node_ver or "not found on PATH",
-            install_hint="Install Node.js 22.19+ (required by @hyperframes/cli).",
+            detail=(
+                f"{node_ver} (requires >= {'.'.join(map(str, MIN_NODE_VERSION))})"
+                if node_ver and not node_ok
+                else (node_ver or "not found on PATH")
+            ),
+            install_hint="Install Node.js 22.19+ (required by hyperframes CLI).",
         )
     )
 
-    hf_local_bin = config.hyperframes_dir / "node_modules" / ".bin" / "hyperframes"
-    hf_cmd_head = shlex.split(config.hyperframes_cmd)[0] if config.hyperframes_cmd.strip() else ""
-    hf_ok = hf_local_bin.is_file() or (bool(hf_cmd_head) and shutil.which(hf_cmd_head) is not None)
+    hf_local_bin = (config.hyperframes_dir / "node_modules" / ".bin" / "hyperframes").resolve()
+    try:
+        resolved_hf_cmd = resolve_hyperframes_command(config)
+        hf_head = resolved_hf_cmd[0]
+    except ValueError:
+        resolved_hf_cmd = []
+        hf_head = ""
+
+    is_npx_fallback = bool(hf_head) and (hf_head == "npx" or hf_head.endswith("/npx"))
+    if hf_local_bin.is_file():
+        hf_ok = True
+        hf_detail = f"local bin present ({hf_local_bin.name})"
+    elif hf_head and not is_npx_fallback and (
+        shutil.which(hf_head) is not None
+        or (("/" in hf_head or "\\" in hf_head) and Path(hf_head).is_file())
+    ):
+        hf_ok = True
+        hf_detail = f"command executable: {hf_head}"
+    elif is_npx_fallback and shutil.which(hf_head) is not None:
+        hf_ok = False
+        hf_detail = "npx found, but local hyperframes package is not installed"
+    else:
+        hf_ok = False
+        hf_detail = "missing"
+
     checks.append(
         CheckItem(
             name="hyperframes-cli",
             ok=hf_ok,
             required=False,
-            detail=(
-                f"local bin present ({hf_local_bin.name})"
-                if hf_local_bin.is_file()
-                else (f"command executable: {hf_cmd_head}" if hf_ok else "missing")
-            ),
+            detail=hf_detail,
             install_hint="cd hyperframes && npm install",
         )
     )

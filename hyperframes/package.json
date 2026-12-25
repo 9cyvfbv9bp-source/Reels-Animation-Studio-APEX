@@ -4,12 +4,13 @@
   "private": true,
   "description": "Local HyperFrames motion graphics workspace for Apex Rigs YouTube Shorts overlays.",
   "scripts": {
-    "preview": "hyperframes preview --composition compositions/shorts_overlay/index.html",
-    "lint": "hyperframes lint --composition compositions/shorts_overlay/index.html",
-    "render:webm": "hyperframes render --composition compositions/shorts_overlay/index.html --format webm --fps 30 --workers 1"
+    "postinstall": "node -e \"const fs=require('fs');fs.mkdirSync('compositions/shorts_overlay/vendor',{recursive:true});fs.copyFileSync('node_modules/gsap/dist/gsap.min.js','compositions/shorts_overlay/vendor/gsap.min.js');\"",
+    "preview": "hyperframes preview compositions/shorts_overlay",
+    "lint": "hyperframes lint compositions/shorts_overlay/index.html",
+    "render:webm": "hyperframes render compositions/shorts_overlay --format webm --fps 30 --workers 1"
   },
   "dependencies": {
-    "@hyperframes/cli": "^0.10.33",
+    "hyperframes": "^0.10.33",
     "gsap": "^3.12.5"
   },
   "engines": {

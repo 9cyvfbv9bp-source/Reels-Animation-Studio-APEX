@@ -1,6 +1,6 @@
 # Apex Rigs Shorts Style Guide (`style.md`)
 
-> **Reference Clip Status (2026-12-25):** No `style_reference/` directory or reference clips were present during initial repository setup. This document defines the **v1 Baseline Style Spec** tailored for **Apex Rigs** YouTube Shorts (PC hardware bundles, upgrade tips, and quick build/value breakdowns). Once reference clips are placed in `style_reference/`, run the analyzer command (`python cli.py analyze`) to measure real cut cadence, framing, and loudness, then refine the baseline metrics in the **Measured Reference Analysis Log** at the bottom.
+> **Reference Clip Status (2026-12-25):** No `style_reference/` directory or reference clips were present during initial repository setup. This document defines the **v1 Baseline Style Spec** tailored for **Apex Rigs** YouTube Shorts (PC hardware bundles, upgrade tips, and quick build/value breakdowns). Once reference clips are placed in `style_reference/`, run the analyzer command (`python3 cli.py analyze --update-style-md`) to measure real cut cadence, framing, and loudness, then refine the baseline metrics in the **Measured Reference Analysis Log** at the bottom.
 
 ---
 
@@ -69,7 +69,7 @@ HyperFrames renders deterministic HTML/CSS/GSAP motion graphics at `1080 × 1920
 | Text Muted | `#94A3B8` | Sublabels, units, footnotes |
 
 ### Typography
-- **Display / Headlines:** `Space Grotesk` or `Inter` ExtraBold (`800`), tight tracking (`-0.02em`), uppercase only on short badges/hooks (`<= 4` words).
+- **Display / Headlines:** `Inter` ExtraBold (`800`), tight tracking (`-0.02em`), uppercase only on short badges/hooks (`<= 4` words). Use `Space Grotesk` only when bundled locally with `@font-face` (otherwise `hyperframes lint` flags it).
 - **Specs / Prices / FPS:** `JetBrains Mono` Bold (`700`) with `tabular-nums` so counters never jitter horizontally.
 - **System Fallback:** `DejaVu Sans Bold` / `Liberation Sans Bold` for headless Linux FFmpeg caption burns if custom fonts are unavailable.
 
@@ -125,7 +125,7 @@ HyperFrames renders deterministic HTML/CSS/GSAP motion graphics at `1080 × 1920
 
 ## 8. Measured Reference Analysis Log
 
-Drop reference Shorts into `style_reference/` and run the analyzer (`python cli.py analyze`) to populate real measurements here:
+Drop reference Shorts into `style_reference/` and run the analyzer (`python3 cli.py analyze --update-style-md`) to populate real measurements here:
 
 | Clip | Duration (s) | Resolution / FPS | Est. Avg Shot Length (s) | Loudness (LUFS) | Notes |
 | --- | --- | --- | --- | --- | --- |
