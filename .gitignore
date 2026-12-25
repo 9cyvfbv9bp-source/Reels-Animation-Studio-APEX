@@ -38,8 +38,10 @@ style_reference/*.avi
 client_secret.json
 client_secret*.json
 client_secrets*.json
+!credentials_templates/client_secret.example.json
 token.json
 token*.json
+!credentials_templates/token.example.json
 credentials.json
 credentials*.json
 *service_account*.json
