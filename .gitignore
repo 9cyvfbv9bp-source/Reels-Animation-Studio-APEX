@@ -12,6 +12,7 @@ frames/
 cache/
 .cache/
 *.zip
+!Reels-Animation-Studio-APEX.zip
 
 # Keep local reference clips out of git on public repos (style_reference/README.md stays tracked)
 style_reference/*.mp4
